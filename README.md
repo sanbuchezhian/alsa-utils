@@ -1,28 +1,59 @@
-# alsa-utils
-## Advanced Linux Sound Architecture - Utilities
+# ALSA Utilities for QNX Sound
 
-[![Build alsa-utils](https://github.com/alsa-project/alsa-utils/workflows/Build%20alsa-utils/badge.svg?branch=master)](https://github.com/alsa-project/alsa-utils/actions/workflows/build.yml?query=branch%3Amaster++)
+This repository contains QNX-specific adaptations of selected
+utilities from the Advanced Linux Sound Architecture (ALSA)
+project.
 
-This package contains the command line utilities for the ALSA project.
-The package can be compiled only with the installed ALSA driver and
-the ALSA C library (alsa-lib).
+The implementation is based on ALSA utilities version 1.2.9.
 
-Utility         | Description
-----------------|----------------------------------------------------
-alsaconf	| the ALSA driver configurator script
-alsa-info       | a script to gather information about ALSA subsystem
-alsactl		| an utility for soundcard settings management
-aplay/arecord	| an utility for the playback / capture of .wav,.voc,.au files
-axfer		| an utility to transfer audio data frame (enhancement of aplay)
-amixer		| a command line mixer
-alsamixer	| a ncurses mixer
-amidi		| a utility to send/receive sysex dumps or other MIDI data
-iecset		| a utility to show/set the IEC958 status bits
-speaker-test    | a speaker test utility
-alsaloop        | a software loopback for PCM devices
-alsaucm         | Use Case Manager utility
-alsabat         | a sound tester for ALSA sound card driver
-alsatplg        | ALSA topology compiler
+## Upstream Project
 
-You may give a look for more information about the ALSA project to URL
-http://www.alsa-project.org.
+Original repository:
+https://github.com/alsa-project/alsa-utils
+
+
+## Version Information
+
+- QNX Sound Version: 1.1.0
+- Upstream ALSA Version: 1.2.9
+
+## Supported Utilities
+
+The following ALSA utilities have been adapted for QNX:
+
+### aplay
+### amixer
+### speaker-test
+
+## QNX Adaptations
+
+The original ALSA utilities have been modified to support
+the QNX operating system.
+
+The adaptations include:
+
+- QNX-specific source code modifications.
+- QNX-specific build configuration.
+- Removal of utilities not included in this port.
+
+## Building
+
+The utilities are built using QNX-specific Makefiles.
+
+Each utility contains its own build configuration,
+including common.mk.
+
+Refer to the individual utility directories for
+the corresponding build files.
+
+## License
+
+This project is derived from the ALSA utilities project.
+
+## Notes
+
+This repository contains QNX-specific adaptations of
+ALSA utilities v1.2.9.
+
+It is maintained separately from the upstream ALSA
+utilities project.

@@ -37,6 +37,11 @@
 #define bswap_16 BSWAP_16
 #define bswap_32 BSWAP_32
 #define bswap_64 BSWAP_64
+#elif defined (__QNX__)
+#include <alsa/asound_endian.h>
+#define bswap_16 bswap16
+#define bswap_32 bswap32
+#define bswap_64 bswap64
 #else
 #include <byteswap.h>
 #endif

@@ -27,7 +27,9 @@
  */
 
 #define _GNU_SOURCE
+#if !defined (__QNX__)
 #include "aconfig.h"
+#endif
 #include <stdio.h>
 #if HAVE_MALLOC_H
 #include <malloc.h>
@@ -51,7 +53,11 @@
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#if defined (__QNX__)
+#include <alsa/asound_endian.h>
+#else
 #include <endian.h>
+#endif
 #include "gettext.h"
 #include "formats.h"
 #include "version.h"
@@ -142,6 +148,9 @@ static int use_strftime = 0;
 volatile static int recycle_capture_file = 0;
 static long term_c_lflag = -1;
 static int dump_hw_params = 0;
+#if defined(__QNX__)
+static char stream_sound_type[32] = { 0 };
+#endif
 
 static int fd = -1;
 static off_t pbrec_count = LLONG_MAX, fdcount;
@@ -234,6 +243,9 @@ _("Usage: %s [OPTION]... [FILE]...\n"
 "-I, --separate-channels one file for each channel\n"
 "-i, --interactive       allow interactive operation from stdin\n"
 "-m, --chmap=ch1,ch2,..  Give the channel map to override or follow\n"
+#if defined (__QNX__)
+"-o, --sound_type=NAME   Sound Concurrency Management type name\n"
+#endif
 "    --disable-resample  disable automatic rate resample\n"
 "    --disable-channels  disable automatic channel conversions\n"
 "    --disable-format    disable automatic format conversions\n"
@@ -479,6 +491,9 @@ int main(int argc, char *argv[])
 #ifdef CONFIG_SUPPORT_CHMAP
 		"m:"
 #endif
+#if defined(__QNX__)
+		"o:"
+#endif
 		;
 	static const struct option long_options[] = {
 		{"help", 0, 0, 'h'},
@@ -523,6 +538,9 @@ int main(int argc, char *argv[])
 		{"fatal-errors", 0, 0, OPT_FATAL_ERRORS},
 #ifdef CONFIG_SUPPORT_CHMAP
 		{"chmap", 1, 0, 'm'},
+#endif
+#if defined(__QNX__)
+		{"sound_type", 1, 0, 'o' },
 #endif
 		{0, 0, 0, 0}
 	};
@@ -812,6 +830,11 @@ int main(int argc, char *argv[])
 				fprintf(stderr, _("Unable to parse channel map string: %s\n"), optarg);
 				return 1;
 			}
+			break;
+#endif
+#if defined(__QNX__)
+		case 'o':
+			strlcpy(stream_sound_type, optarg, sizeof(stream_sound_type));
 			break;
 #endif
 		default:
@@ -1269,13 +1292,18 @@ static int setup_chmap(void)
 		return 0;
 
 	if (chmap->channels != hwparams.channels) {
-		error(_("Channel numbers don't match between hw_params and channel map"));
+		fprintf(stderr, "Channel numbers don't match between hw_params and channel map %d/%d", chmap->channels, hwparams.channels);
 		return -1;
 	}
 	err = snd_pcm_set_chmap(handle, chmap);
-	if (!err)
+	if (!err) {
+		/* set was successful, return immediately */
 		return 0;
+	}
 
+	/* We were unable to set the chmap, so manually try to convert the data
+	 * between the requested chmap and the current hw_chmap
+	 */
 	hw_chmap = snd_pcm_get_chmap(handle);
 	if (!hw_chmap) {
 		fprintf(stderr, _("Warning: unable to get channel map\n"));
@@ -1315,6 +1343,8 @@ static int setup_chmap(void)
 			error(_("Channel %d doesn't match with hw_params"), ch);
 			snd_pcm_chmap_print(hw_chmap, sizeof(buf), buf);
 			fprintf(stderr, "hardware chmap = %s\n", buf);
+			snd_pcm_chmap_print(chmap, sizeof(buf), buf);
+			fprintf(stderr, "User chmap = %s\n", buf);
 			free(hw_chmap);
 			return -1;
 		}
@@ -1448,6 +1478,17 @@ static void set_params(void)
 		error(_("Unable to get current sw params."));
 		prg_exit(EXIT_FAILURE);
 	}
+
+#if defined(__QNX__)
+	if (stream_sound_type[0] != '\0') {
+		err = snd_pcm_sw_params_set_sound_type(swparams, stream_sound_type);
+		if (err < 0) {
+			error(_("Failed to set sound_type."));
+			prg_exit(EXIT_FAILURE);
+		}
+	}
+#endif
+
 	if (avail_min < 0)
 		n = chunk_size;
 	else
@@ -1494,7 +1535,6 @@ static void set_params(void)
 		error(_("not enough memory"));
 		prg_exit(EXIT_FAILURE);
 	}
-	// fprintf(stderr, "real chunk_size = %i, frags = %i, total = %i\n", chunk_size, setup.buf.block.frags, setup.buf.block.frags * chunk_size);
 
 	/* stereo VU-meter isn't always available... */
 	if (vumeter == VUMETER_STEREO) {
@@ -1727,7 +1767,7 @@ static void suspend(void)
 		sleep(1);	/* wait until suspend flag is released */
 	if (res < 0) {
 		if (!quiet_mode) {
-			fprintf(stderr, _("Failed. Restarting stream. ")); fflush(stderr);
+			fprintf(stderr, _("Failed %s. Restarting stream. "), snd_strerror(res)); fflush(stderr);
 		}
 		if ((res = snd_pcm_prepare(handle)) < 0) {
 			error(_("suspend: prepare error: %s"), snd_strerror(res));
@@ -2143,7 +2183,7 @@ static ssize_t pcm_write(u_char *data, size_t count)
 		} else if (r == -ESTRPIPE) {
 			suspend();
 		} else if (r < 0) {
-			error(_("write error: %s"), snd_strerror(r));
+			error(_("write error: %ld - %s"), r, snd_strerror(r));
 			prg_exit(EXIT_FAILURE);
 		}
 		if (r > 0) {
@@ -3055,7 +3095,7 @@ static void playback(char *name)
  *
  * Returns: number of bytes written to the string s
  */
-size_t mystrftime(char *s, size_t max, const char *userformat,
+static size_t mystrftime(char *s, size_t max, const char *userformat,
 		  const struct tm *tm, const int filenumber)
 {
 	char formatstring[PATH_MAX] = "";
@@ -3175,7 +3215,7 @@ static int new_capture_file(char *name, char *namebuf, size_t namelen,
  * Returns: 0 on success, -1 on failure
  * On failure, a message has been printed to stderr.
  */
-int create_path(const char *path)
+static int create_path(const char *path)
 {
 	char *start;
 	mode_t mode = S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;

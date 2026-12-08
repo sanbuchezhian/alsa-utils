@@ -53,7 +53,9 @@
 #include <sys/time.h>
 #include <math.h>
 #include "pink.h"
+#if !defined (__QNX__)
 #include "aconfig.h"
+#endif
 #include "gettext.h"
 #include "version.h"
 #include "os_compat.h"
@@ -105,7 +107,11 @@ static float              generator_scale  = 0.8;           /* Scale to use for 
 static snd_pcm_uframes_t  buffer_size;
 static snd_pcm_uframes_t  period_size;
 static const char *given_test_wav_file = NULL;
+#if !defined (__QNX__)
 static char *wav_file_dir = SOUNDSDIR;
+#else
+static char *wav_file_dir = "/usr/share/sounds/alsa";
+#endif
 static int debug = 0;
 static int force_frequency = 0;
 static int in_aborting = 0;
@@ -935,29 +941,59 @@ static void signal_handler(int sig)
   signal(sig, signal_handler);
 }
 
+//*****************************************************************************
+/* *INDENT-OFF* */
+#ifdef __USAGE
+%C [OPTION]
+
+Options:
+  -h,--help             help
+  -D,--device           playback device
+  -r,--rate             stream rate in Hz
+  -c,--channels         count of channels in stream, default 1
+  -f,--frequency        sine wave frequency in Hz, requires '-tsine' to be set
+  -F,--format           sample format
+  -b,--buffer           ring buffer size in us
+  -p,--period           period size in us
+  -P,--nperiods         number of periods
+  -t,--test             pink=use pink noise, sine=use sine wave, wav=WAV file. 'wav' uses files from a default directory unless overridden by '-w' or '-W'
+  -l,--nloops           specify number of loops to test, 0 = infinite
+  -s,--speaker          single speaker test. Values 1=Left, 2=right, etc, should not be greater than '-c'
+  -w,--wavfile          Use the given mono S16_LE bit WAV file as a test sound, requires '-twav' to be set
+  -W,--wavdir           Specify the directory containing WAV files, requires '-twav' to be set
+  -m,--chmap            Specify the channel map to override
+  -X,--force-frequency  force frequencies outside the 30-8000hz range
+  -S,--scale            Scale of generated test tones in percent (default=80)
+
+  Recognized sample formats are: S8 S16_LE S16_BE FLOAT_LE S24_3LE S24_3BE S24_LE S24_BE S32_LE S32_BE
+
+#endif
+/* *INDENT-ON* */
+//*****************************************************************************
+
 static void help(void)
 {
   const int *fmt;
 
   printf(
 	 _("Usage: speaker-test [OPTION]... \n"
-	   "-h,--help	help\n"
-	   "-D,--device	playback device\n"
-	   "-r,--rate	stream rate in Hz\n"
-	   "-c,--channels	count of channels in stream\n"
-	   "-f,--frequency	sine wave frequency in Hz\n"
-	   "-F,--format	sample format\n"
-	   "-b,--buffer	ring buffer size in us\n"
-	   "-p,--period	period size in us\n"
-	   "-P,--nperiods	number of periods\n"
-	   "-t,--test	pink=use pink noise, sine=use sine wave, wav=WAV file\n"
-	   "-l,--nloops	specify number of loops to test, 0 = infinite\n"
-	   "-s,--speaker	single speaker test. Values 1=Left, 2=right, etc\n"
-	   "-w,--wavfile	Use the given WAV file as a test sound\n"
-	   "-W,--wavdir	Specify the directory containing WAV files\n"
-	   "-m,--chmap	Specify the channel map to override\n"
-	   "-X,--force-frequency	force frequencies outside the 30-8000hz range\n"
-	   "-S,--scale	Scale of generated test tones in percent (default=80)\n"
+	   "-h,--help             help\n"
+	   "-D,--device           playback device\n"
+	   "-r,--rate             stream rate in Hz\n"
+	   "-c,--channels         count of channels in stream, default 1\n"
+	   "-f,--frequency        sine wave frequency in Hz, requires '-tsine' to be set\n"
+	   "-F,--format           sample format\n"
+	   "-b,--buffer           ring buffer size in us\n"
+	   "-p,--period           period size in us\n"
+	   "-P,--nperiods         number of periods\n"
+	   "-t,--test             pink=use pink noise, sine=use sine wave, wav=WAV file. 'wav' uses files from a default directory unless overridden by '-w' or '-W'\n"
+	   "-l,--nloops           specify number of loops to test, 0 = infinite\n"
+	   "-s,--speaker          single speaker test. Values 1=Left, 2=right, etc, should not be greater than '-c'\n"
+	   "-w,--wavfile          Use the given mono S16_LE bit WAV file as a test sound, requires '-twav' to be set\n"
+	   "-W,--wavdir           Specify the directory containing WAV files, requires '-twav' to be set\n"
+	   "-m,--chmap            Specify the channel map to override\n"
+	   "-X,--force-frequency  force frequencies outside the 30-8000hz range\n"
+	   "-S,--scale            Scale of generated test tones in percent (default=80)\n"
 	   "\n"));
   printf(_("Recognized sample formats are:"));
   for (fmt = supported_formats; *fmt >= 0; fmt++) {

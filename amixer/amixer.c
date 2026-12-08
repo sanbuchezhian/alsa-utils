@@ -31,7 +31,12 @@
 #include <poll.h>
 #include <stdint.h>
 #include "amixer.h"
+#if defined (__QNX__)
+#include "volume_mapping.h"
+#else
+/*This is from alsa-utils-1.2.9, however, ../alsamixer folder doesn't exist */
 #include "../alsamixer/volume_mapping.h"
+#endif
 
 #define LEVEL_BASIC		(1<<0)
 #define LEVEL_INACTIVE		(1<<1)
@@ -61,8 +66,8 @@ static int help(void)
 	printf("Usage: amixer <options> [command]\n");
 	printf("\nAvailable options:\n");
 	printf("  -h,--help       this help\n");
-	printf("  -c,--card N     select the card\n");
-	printf("  -D,--device N   select the device, default '%s'\n", card);
+	printf("  -c,--card N     select the card by card index, card name, or control device name (like /dev/snd/controlC0) \n");
+	printf("  -D,--device N   select the device by name, default '%s'\n", card);
 	printf("  -d,--debug      debug mode\n");
 	printf("  -n,--nocheck    do not perform range checking\n");
 	printf("  -v,--version    print version of this program\n");
@@ -401,6 +406,96 @@ static int set_volume_simple(snd_mixer_elem_t *elem,
 	return err ? err : (invalid ? -ENOENT : 0);
 }
 
+#if defined (__QNX__)
+static int set_balance_simple(snd_mixer_elem_t * const elem, char * const * const ptr, int const dir)
+{
+	long val;
+	long min = 0;
+	long max = 0;
+	int rtn = EOK;
+	char *p = *ptr;
+
+	if (dir == 0) {
+		if (!snd_mixer_selem_has_playback_balance(elem)) return -ENOENT;
+
+		rtn = snd_mixer_selem_get_playback_balance(elem, NULL, &min, &max);
+		if (rtn < 0) return rtn;
+	} else {
+		if (!snd_mixer_selem_has_capture_balance(elem)) return -ENOENT;
+
+		rtn = snd_mixer_selem_get_capture_balance(elem, NULL, &min, &max);
+		if (rtn < 0) return rtn;
+	}
+
+	if ((*p == '\0') || !isdigit(*p)) {
+		return -EINVAL;
+	}
+
+	val = strtol(p, &p, 10);
+	if (*p == '%') {
+		val = convert_prange1(val, min, max);
+		p++;
+	}
+	if (*p) {
+		/* Unexpected characters */
+		return -EINVAL;
+	}
+
+	val = check_range(val, min, max);
+	if (dir == 0) {
+		rtn = snd_mixer_selem_set_playback_balance(elem, val);
+	} else {
+		rtn = snd_mixer_selem_set_capture_balance(elem, val);
+	}
+
+	return rtn;
+}
+
+static int set_fade_simple(snd_mixer_elem_t * const elem, char * const * const ptr, int const dir)
+{
+	long val;
+	long min = 0;
+	long max = 0;
+	int rtn = EOK;
+	char *p = *ptr;
+
+	if (dir == 0) {
+		if (!snd_mixer_selem_has_playback_fade(elem)) return -ENOENT;
+
+		rtn = snd_mixer_selem_get_playback_fade(elem, NULL, &min, &max);
+		if (rtn < 0) return rtn;
+	} else {
+		if (!snd_mixer_selem_has_capture_fade(elem)) return -ENOENT;
+
+		rtn = snd_mixer_selem_get_capture_fade(elem, NULL, &min, &max);
+		if (rtn < 0) return rtn;
+	}
+
+	if ((*p == '\0') || !isdigit(*p)) {
+		return -EINVAL;
+	}
+
+	val = strtol(p, &p, 10);
+	if (*p == '%') {
+		val = convert_prange1(val, min, max);
+		p++;
+	}
+	if (*p) {
+		/* Unexpected characters */
+		return -EINVAL;
+	}
+
+	val = check_range(val, min, max);
+	if (dir == 0) {
+		rtn = snd_mixer_selem_set_playback_fade(elem, val);
+	} else {
+		rtn = snd_mixer_selem_set_capture_fade(elem, val);
+	}
+
+	return rtn;
+}
+#endif
+
 static int get_bool_simple(char **ptr, char *str, int invert, int orig)
 {
 	if (**ptr == ':')
@@ -414,13 +509,17 @@ static int get_bool_simple(char **ptr, char *str, int invert, int orig)
 		(*ptr)++;
 	return orig;
 }
-		
+
+/* Advance the ptr to the next word if the current word matches
+ * the string pointed to by 'str' or if 'str' is NULL
+ */
 static int simple_skip_word(char **ptr, char *str)
 {
 	char *xptr = *ptr;
-	if (*xptr == ':')
+	if (*xptr == ':') {
 		xptr++;
-	if (!strncasecmp(xptr, str, strlen(str))) {
+	}
+	if ((str == NULL) || (strncasecmp(xptr, str, strlen(str)) == 0)) {
 		while (*xptr != '\0' && *xptr != ',' && *xptr != ':')
 			xptr++;
 		if (*xptr == ',' || *xptr == ':')
@@ -430,7 +529,51 @@ static int simple_skip_word(char **ptr, char *str)
 	}
 	return 0;
 }
-		
+
+/* Print out the word at the specified index from the provided option string */
+static void simple_print_word(char const * const ptr, uint32_t const word_index)
+{
+	uint32_t word_count = 0U;
+	uint32_t char_idx = 0U;
+	char *word_string = NULL;
+
+	if ((ptr == NULL) || (ptr[0] == '\0')) {
+		return;   /* Do nothing */
+	}
+
+	/* Align to the start of the word */
+	while ((ptr[char_idx] != '\0') && ((ptr[char_idx] == ':') || (ptr[char_idx] == ','))) {
+		char_idx++;
+	}
+
+	/* Find the word at specified index */
+	while (ptr[char_idx] != '\0') {
+		if (word_count < word_index) {
+			char_idx++;
+			if ((ptr[char_idx] == ',') || (ptr[char_idx] == ':')) {
+				char_idx++;     /* Move past the separator character */
+				word_count++;   /* Reached end of current word */
+			}
+		} else {
+			word_string = strdup(&ptr[char_idx]);
+			char_idx = 0U;
+			break;  /* We reached the start of the word we are looking for */
+		}
+	}
+
+	/* NULL terminate word string */
+	if (word_string != NULL) {
+		while((word_string[char_idx] != '\0') && (word_string[char_idx] != ',') && (word_string[char_idx] != ':')) {
+			char_idx++;
+		}
+		word_string[char_idx] = '\0';
+
+		fprintf(stderr, "\"%s\"", word_string);
+
+		free(word_string);
+	}
+}
+
 static void show_control_id(snd_ctl_elem_id_t *id)
 {
 	char *str;
@@ -577,7 +720,8 @@ static void decode_tlv(unsigned int spaces, unsigned int *tlv, unsigned int tlv_
 		printf("chmap-%s=", chmap_type);
 
 		while (size > 0) {
-			printf("%s", snd_pcm_chmap_name(tlv[idx++]));
+			printf("%s(%d)", snd_pcm_chmap_name(tlv[idx]), tlv[idx]);
+			idx++;
 			size -= sizeof(unsigned int);
 			if (size > 0)
 				printf(",");
@@ -585,11 +729,38 @@ static void decode_tlv(unsigned int spaces, unsigned int *tlv, unsigned int tlv_
 		break;
 #endif
 	default:
+#if defined (__QNX__)
+		printf("unknown-type-%u-length-%u\n", type, size);
+		print_spaces(spaces);
+		printf("| ");
+		unsigned offset = idx;
+		while (size > 0) {
+			printf("0x%08x,", tlv[idx++]);
+			size -= sizeof(unsigned int);
+			if (size && !((idx - offset) % 8)) {
+				printf("\n");
+				print_spaces(spaces);
+				printf("| ");
+			}
+			/* if TLV value more than 32 unsigned values long, display
+			 * only the first 16 and last 16 unsigned values
+			 */
+			if ((idx - offset == 16) && (size > 16 * sizeof(unsigned int))) {
+				printf(" ... \n");
+				print_spaces(spaces);
+				printf("| ");
+				idx = size/sizeof(unsigned int) + offset;
+				offset = idx;
+				size = 16 * sizeof(unsigned int);
+			}
+		}
+#else
 		printf("unk-%u-", type);
 		while (size > 0) {
 			printf("0x%08x,", tlv[idx++]);
 			size -= sizeof(unsigned int);
 		}
+#endif
 		break;
 	}
 	if (lf)
@@ -694,6 +865,36 @@ static int show_control(const char *space, snd_hctl_elem_t *elem,
 	      __skip_read:
 		if (!snd_ctl_elem_info_is_tlv_readable(info))
 			goto __skip_tlv;
+#if defined(__QNX__)
+		/* use by default a tlv_size of 4096, as done in the unmodified amixer,
+		 * but switch to a larger value if required for a pure TLV control
+		 * (a control that only provides TLV operations)
+		 */
+		unsigned int tlv_size = 4096;
+		/* pure TLV controls might have TLV data larger than 4096; the TLV size
+		 * is given by the TLV header size (2 * sizeof (unsigned int) for the
+		 * TLV type and length fields) plus the count value in the elem info,
+		 * that represents the length of the TLV value field in bytes
+		 */
+		if ((type == SND_CTL_ELEM_TYPE_BYTES) &&
+				!snd_ctl_elem_info_is_readable(info) &&
+				!snd_ctl_elem_info_is_writable(info)) {
+			tlv_size = max (tlv_size, count + 2 * sizeof (unsigned int));
+		}
+
+		tlv = malloc(tlv_size);
+		if (!tlv) {
+			error("TLV memory allocation error\n");
+			return -ENOMEM;
+		}
+		err = snd_hctl_elem_tlv_read(elem, tlv, tlv_size);
+		if (err < 0) {
+			error("Control %s element TLV read error: %s\n", card, snd_strerror(err));
+			free(tlv);
+			return err;
+		}
+		decode_tlv(strlen(space), tlv, tlv_size);
+#else
 		/* skip ASoC ext bytes controls that may have huge binary TLV data */
 		if (type == SND_CTL_ELEM_TYPE_BYTES &&
 				!snd_ctl_elem_info_is_readable(info) &&
@@ -709,6 +910,7 @@ static int show_control(const char *space, snd_hctl_elem_t *elem,
 			return err;
 		}
 		decode_tlv(strlen(space), tlv, 4096);
+#endif
 		free(tlv);
 	}
       __skip_tlv:
@@ -770,6 +972,40 @@ static void show_selem_volume(snd_mixer_elem_t *elem,
 	}
 }
 
+#if defined (__QNX__)
+static void show_selem_balance(snd_mixer_elem_t const * const elem, int const dir)
+{
+	long val;
+	long min;
+	long max;
+	int percent;
+
+	if (dir == 0) {
+		snd_mixer_selem_get_playback_balance(elem, &val, &min, &max);
+	} else {
+		snd_mixer_selem_get_capture_balance(elem, &val, &min, &max);
+	}
+	percent = convert_prange(val, min, max);
+	printf(" %li [%i%%]", val, percent);
+}
+
+static void show_selem_fade(snd_mixer_elem_t const * const elem, int const dir)
+{
+	long val;
+	long min;
+	long max;
+	int percent;
+
+	if (dir == 0) {
+		snd_mixer_selem_get_playback_fade(elem, &val, &min, &max);
+	} else {
+		snd_mixer_selem_get_capture_fade(elem, &val, &min, &max);
+	}
+	percent = convert_prange(val, min, max);
+	printf(" %li [%i%%]", val, percent);
+}
+#endif
+
 static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char *space, int level)
 {
 	snd_mixer_selem_channel_id_t chn;
@@ -821,6 +1057,20 @@ static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char 
 					printf(" cswitch-exclusive");
 			}
 		}
+#if defined (__QNX__)
+		if (snd_mixer_selem_has_playback_balance(elem)) {
+			printf(" pbalance");
+		}
+		if (snd_mixer_selem_has_capture_balance(elem)) {
+			printf(" cbalance");
+		}
+		if (snd_mixer_selem_has_playback_fade(elem)) {
+			printf(" pfade");
+		}
+		if (snd_mixer_selem_has_capture_fade(elem)) {
+			printf(" cfade");
+		}
+#endif
 		if (snd_mixer_selem_is_enum_playback(elem)) {
 			printf(" penum");
 		} else if (snd_mixer_selem_is_enum_capture(elem)) {
@@ -863,9 +1113,22 @@ static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char 
 				for (chn = 0; chn <= SND_MIXER_SCHN_LAST; chn++){
 					if (!snd_mixer_selem_has_playback_channel(elem, chn))
 						continue;
+#if defined (__QNX__)
+					/* Under QNX the snd_mixer_selem_channel_name is the long chmap name,
+					 * so we do some extra formatting so it is displayed nicely with 4
+					 * channel names per line
+					 */
+					if (!first && (chn%4 == 0)) {
+						/* Align the next line to start display after the "Playback channels: " label */
+						printf("\n                    ");
+					}
+					/* The longest name is 22 characters */
+					printf(" %-22s", snd_mixer_selem_channel_name(elem, chn));
+#else
 					if (!first)
 						printf(" -");
 					printf(" %s", snd_mixer_selem_channel_name(chn));
+#endif
 					first = 0;
 				}
 			}
@@ -881,9 +1144,22 @@ static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char 
 				for (chn = 0; chn <= SND_MIXER_SCHN_LAST; chn++){
 					if (!snd_mixer_selem_has_capture_channel(elem, chn))
 						continue;
+#if defined (__QNX__)
+					/* Under QNX the snd_mixer_selem_channel_name is the long chmap name,
+					 * so we do some extra formatting so it is displayed nicely with 4
+					 * channel names per line
+					 */
+					if (!first && (chn%4 == 0)) {
+						/* Align the next line to start display after the "Playback channels: " label */
+						printf("\n                    ");
+					}
+					/* The longest name is 22 characters */
+					printf(" %-22s", snd_mixer_selem_channel_name(elem, chn));
+#else
 					if (!first)
 						printf(" -");
 					printf(" %s", snd_mixer_selem_channel_name(chn));
+#endif
 					first = 0;
 				}
 			}
@@ -891,6 +1167,7 @@ static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char 
 		}
 		if (snd_mixer_selem_has_playback_volume(elem) ||
 		    snd_mixer_selem_has_capture_volume(elem)) {
+			int indent = 0;
 			printf("%sLimits:", space);
 			if (snd_mixer_selem_has_common_volume(elem)) {
 				snd_mixer_selem_get_playback_volume_range(elem, &pmin, &pmax);
@@ -907,12 +1184,54 @@ static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char 
 				}
 			}
 			printf("\n");
+#if defined (__QNX__)
+			if (snd_mixer_selem_has_playback_balance(elem)) {
+				long min = 0, max = 0;
+				snd_mixer_selem_get_playback_balance(elem, NULL, &min, &max);
+				printf("%s       ", space);
+				indent = 1;
+				printf(" PBalance %li - %li", min, max);
+			}
+			if (snd_mixer_selem_has_playback_fade(elem)) {
+				long min = 0, max = 0;
+				snd_mixer_selem_get_playback_fade(elem, NULL, &min, &max);
+				if (!indent) {
+					printf("%s       ", space);
+					indent = 1;
+				}
+				printf(" PFade %li - %li", min, max);
+			}
+			if (indent) {
+				/* If indent is set then we displayed a balance and/or fade limit, so print new line */
+				printf("\n");
+				indent = 0;
+			}
+			if (snd_mixer_selem_has_capture_balance(elem)) {
+				snd_mixer_selem_get_capture_balance(elem, NULL, &pmin, &pmax);
+				printf("%s       ", space);
+				indent = 1;
+				printf(" CBalance %li - %li", pmin, pmax);
+			}
+			if (snd_mixer_selem_has_capture_fade(elem)) {
+				snd_mixer_selem_get_capture_fade(elem, NULL, &pmin, &pmax);
+				if (!indent) {
+					printf("%s       ", space);
+					indent = 1;
+				}
+				printf(" CFade %li - %li", pmin, pmax);
+			}
+			if (indent) {
+				/* If indent is set then we displayed a balance and/or fade limit, so print new line */
+				printf("\n");
+				indent = 0;
+			}
+#endif
 		}
-		pmono = snd_mixer_selem_has_playback_channel(elem, SND_MIXER_SCHN_MONO) &&
+		pmono = (snd_mixer_selem_has_playback_channel(elem, SND_MIXER_SCHN_MONO) == 1) &&
 		        (snd_mixer_selem_is_playback_mono(elem) || 
 			 (!snd_mixer_selem_has_playback_volume(elem) &&
 			  !snd_mixer_selem_has_playback_switch(elem)));
-		cmono = snd_mixer_selem_has_capture_channel(elem, SND_MIXER_SCHN_MONO) &&
+		cmono = (snd_mixer_selem_has_capture_channel(elem, SND_MIXER_SCHN_MONO) == 1) &&
 		        (snd_mixer_selem_is_capture_mono(elem) || 
 			 (!snd_mixer_selem_has_capture_volume(elem) &&
 			  !snd_mixer_selem_has_capture_switch(elem)));
@@ -984,10 +1303,14 @@ static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char 
 			printf("\n");
 		if (!pmono || !cmono) {
 			for (chn = 0; chn <= SND_MIXER_SCHN_LAST; chn++) {
-				if ((pmono || !snd_mixer_selem_has_playback_channel(elem, chn)) &&
-				    (cmono || !snd_mixer_selem_has_capture_channel(elem, chn)))
+				if ((pmono || (snd_mixer_selem_has_playback_channel(elem, chn) != 1)) &&
+				    (cmono || (snd_mixer_selem_has_capture_channel(elem, chn)) != 1))
 					continue;
+#if defined (__QNX__)
+				printf("%s%s:", space, snd_mixer_selem_channel_name(elem, chn));
+#else
 				printf("%s%s:", space, snd_mixer_selem_channel_name(chn));
+#endif
 				if (!pmono && !cmono && snd_mixer_selem_has_common_volume(elem)) {
 					show_selem_volume(elem, chn, 0, pmin, pmax);
 				}
@@ -1034,6 +1357,28 @@ static int show_selem(snd_mixer_t *handle, snd_mixer_selem_id_t *id, const char 
 				printf("\n");
 			}
 		}
+#if defined (__QNX__)
+		if (snd_mixer_selem_has_playback_balance(elem)) {
+			printf("Playback Balance: ");
+			show_selem_balance(elem, 0);
+			printf("\n");
+		}
+		if (snd_mixer_selem_has_playback_fade(elem)) {
+			printf("Playback Fade: ");
+			show_selem_fade(elem, 0);
+			printf("\n");
+		}
+		if (snd_mixer_selem_has_capture_balance(elem)) {
+			printf("Capture Balance: ");
+			show_selem_balance(elem, 1);
+			printf("\n");
+		}
+		if (snd_mixer_selem_has_capture_fade(elem)) {
+			printf("Capture Fade: ");
+			show_selem_fade(elem, 1);
+			printf("\n");
+		}
+#endif
 	}
 	return 0;
 }
@@ -1070,13 +1415,103 @@ static int selems(int level)
 		snd_mixer_selem_get_id(elem, sid);
 		if (!(level & LEVEL_INACTIVE) && !snd_mixer_selem_is_active(elem))
 			continue;
+#if defined (__QNX__)
+		printf("Simple mixer control '%s',index=%i,device=%i,subdevice=%i\n",
+				snd_mixer_selem_id_get_name(sid),
+				snd_mixer_selem_id_get_index(sid),
+				snd_mixer_selem_id_get_device(sid),
+				snd_mixer_selem_id_get_subdevice(sid));
+#else
 		printf("Simple mixer control '%s',%i\n", snd_mixer_selem_id_get_name(sid), snd_mixer_selem_id_get_index(sid));
+#endif
 		show_selem(handle, sid, "  ", level);
 	}
 	snd_mixer_close(handle);
 	return 0;
 }
 
+#if defined (__QNX__)
+/* simple id format is: name='str'[,index=<val>,device=<val>,subdevice=<val>]
+ * where name='str' is mandatory, other parameters are optional. If index, device or subdevice
+ * is not provided, the default value 0 is used.
+ */
+static int parse_simple_id(const char *str, snd_mixer_selem_id_t * const sid)
+{
+	int c, size;
+	char *ptr;
+
+	/* Set default value to index, device and subdevice */
+	snd_mixer_selem_id_set_index(sid, 0);
+	snd_mixer_selem_id_set_device(sid, 0);
+	snd_mixer_selem_id_set_subdevice(sid, 0);
+
+	while (isspace(*str)) {
+		str++;
+	}
+	if (!(*str)) {
+		return (-EINVAL);
+	}
+	while (*str) {
+		if (!strncasecmp(str, "name=", 5)) {
+			char buf[64];
+			str += 5;
+			ptr = buf;
+			size = 0;
+			if ((*str == '\'') || (*str == '\"')) {
+				c = *str++;
+				while (*str && (*str != c)) {
+					if (size < (int)sizeof(buf)) {
+						*ptr++ = *str;
+						size++;
+					}
+					str++;
+				}
+				if (*str == c) {
+					str++;
+				}
+			} else {
+				while (*str && (*str != ',')) {
+					if (size < (int)sizeof(buf)) {
+						*ptr++ = *str;
+						size++;
+					}
+					str++;
+				}
+			}
+			*ptr = '\0';
+			snd_mixer_selem_id_set_name(sid, buf);
+		} else if (!strncasecmp(str, "index=", 6)) {
+			str += 6;
+			snd_mixer_selem_id_set_index(sid, (unsigned int)strtoul(str, NULL, 0));
+			while (isdigit(*str)) {
+				str++;
+			}
+		} else if (!strncasecmp(str, "device=", 7)) {
+			str += 7;
+			snd_mixer_selem_id_set_device(sid, (unsigned int)strtoul(str, NULL, 0));
+			while (isdigit(*str)) {
+				str++;
+			}
+		} else {
+			if (!strncasecmp(str, "subdevice=", 10)) {
+				str += 10;
+				snd_mixer_selem_id_set_subdevice(sid, (unsigned int)strtoul(str, NULL, 0));
+				while (isdigit(*str)) {
+					str++;
+				}
+			}
+		}
+		if (*str == ',') {
+			str++;
+		} else {
+			if (*str) {
+				return (-EINVAL);
+			}
+		}
+	}
+	return 0;
+}
+#else
 static int parse_simple_id(const char *str, snd_mixer_selem_id_t *sid)
 {
 	int c, size;
@@ -1124,6 +1559,7 @@ static int parse_simple_id(const char *str, snd_mixer_selem_id_t *sid)
 	snd_mixer_selem_id_set_name(sid, buf);
 	return 0;
 }
+#endif
 
 static int cset(int argc, char *argv[], int roflag, int keep_handle)
 {
@@ -1166,7 +1602,14 @@ static int cset(int argc, char *argv[], int roflag, int keep_handle)
 		return err;
 	}
 	snd_ctl_elem_info_get_id(info, id);     /* FIXME: Remove it when hctl find works ok !!! */
+#if defined(__QNX__)
+	if (roflag) {
+		goto skip_write;
+	}
+	if (snd_ctl_elem_info_is_writable(info)) {
+#else
 	if (!roflag) {
+#endif
 		snd_ctl_elem_value_set_id(control, id);
 		if ((err = snd_ctl_elem_read(handle, control)) < 0) {
 			if (ignore_error)
@@ -1180,7 +1623,7 @@ static int cset(int argc, char *argv[], int roflag, int keep_handle)
 		}
 		err = snd_ctl_ascii_value_parse(handle, control, info, argv[1]);
 		if (err < 0) {
- 			if (!ignore_error)
+			if (!ignore_error)
 				error("Control %s parse error: %s\n", card, snd_strerror(err));
 			if (!keep_handle) {
 				snd_ctl_close(handle);
@@ -1198,6 +1641,89 @@ static int cset(int argc, char *argv[], int roflag, int keep_handle)
 			return ignore_error ? 0 : err;
 		}
 	}
+#if defined(__QNX__)
+	else if (snd_ctl_elem_info_is_tlv_writable(info)) {
+		/* the TLV size is given by the TLV header size (2 * sizeof (uint32_t)
+		 * for the TLV type and length fields) plus the count value in the elem info,
+		 * that represents the length of the TLV value field in bytes
+		 */
+		unsigned const tlv_size = 2 * sizeof(uint32_t) + snd_ctl_elem_info_get_count(info);
+		unsigned int tlv_idx;
+		unsigned int* tlv = malloc (tlv_size);
+		if (!tlv) {
+			if (ignore_error) {
+				return 0;
+			}
+			error("TLV memory allocation error\n");
+			if (!keep_handle) {
+				snd_ctl_close(handle);
+				handle = NULL;
+			}
+			return -ENOMEM;
+		}
+		err = snd_ctl_elem_tlv_read(handle, id, tlv, tlv_size);
+		if (err < 0) {
+			free (tlv);
+			if (ignore_error) {
+				return 0;
+			}
+			error("Cannot tlv read from control %s\n", card);
+			if (! keep_handle) {
+				snd_ctl_close(handle);
+				handle = NULL;
+			}
+			return err;
+		}
+		tlv_idx = SNDRV_CTL_TLVO_DATA; /* skip the TLV type and length values when parsing the TLV value */
+		const char* str = argv[1];
+		char* endstr = NULL;
+		/* the TLV value might be very long, replace the specified unsigned values at the begin of the TLV value */
+		while (tlv_idx < tlv_size / sizeof(unsigned int)) {
+			unsigned const val = (unsigned)strtoul (str, &endstr, 0);
+			if (endstr == str) {
+				err = -EINVAL;
+				break;
+			}
+			tlv[tlv_idx++] = val;
+			str = endstr;
+			if (*str == ',') {
+			    str++;
+			} else {
+			    if (*str == '\0') break;
+			}
+		}
+		if (err < 0) {
+			free (tlv);
+			if (!ignore_error) {
+				error("Control %s tlv parse error: %s\n", card, snd_strerror(err));
+			}
+			if (!keep_handle) {
+				snd_ctl_close(handle);
+				handle = NULL;
+			}
+			return ignore_error ? 0 : err;
+		}
+		/* fill the TLV length according to how many integers have been parsed */
+		tlv[SNDRV_CTL_TLVO_LEN] = (tlv_idx - SNDRV_CTL_TLVO_DATA) * sizeof(uint32_t);
+		err = snd_ctl_elem_tlv_write(handle, id, tlv);
+		if (err < 0) {
+			free (tlv);
+			if (ignore_error) {
+				return 0;
+			}
+			error("Cannot tlv write to control %s\n", card);
+			if (! keep_handle) {
+				snd_ctl_close(handle);
+				handle = NULL;
+			}
+			return err;
+		}
+		free (tlv);
+	} else {
+		printf("Specified element is not writable or tlv writable\n");
+	}
+ skip_write:
+#endif
 	if (! keep_handle) {
 		snd_ctl_close(handle);
 		handle = NULL;
@@ -1329,10 +1855,14 @@ static int sset_channels(snd_mixer_elem_t *elem, unsigned int argc, char **argv)
 	unsigned int channels = ~0U;
 	unsigned int dir = 3, okflag = 3;
 	unsigned int idx;
+#if defined (__QNX__)
+	unsigned int balance = 0U;
+	unsigned int fade = 0U;
+#endif
 	snd_mixer_selem_channel_id_t chn;
 	int check_flag = ignore_error ? 0 : -1;
 
-	for (idx = 1; idx < argc; idx++) {
+	for (idx = 1U; idx < argc; idx++) {
 		char *ptr = argv[idx], *optr;
 		int multi, firstchn = 1;
 		channels = channels_mask(&ptr, channels);
@@ -1341,11 +1871,77 @@ static int sset_channels(snd_mixer_elem_t *elem, unsigned int argc, char **argv)
 		dir = dir_mask(&ptr, dir);
 		if (*ptr == '\0')
 			continue;
+
+#if defined (__QNX__)
+		if (strncmp(ptr, "balance", 7) == 0) {
+			if ((((dir & 1U) != 0U) && (snd_mixer_selem_has_playback_balance(elem) == 1)) ||
+			    (((dir & 2U) != 0U) && (snd_mixer_selem_has_capture_balance(elem) == 1)))
+			{
+				balance = 1U;
+				continue;
+			} else {
+				error("Unknown balance setup '%s'..", ptr);
+				return 0;
+			}
+		}
+		if (strncmp(ptr, "fade", 4) == 0) {
+			if ((((dir & 1U) != 0U) && (snd_mixer_selem_has_playback_fade(elem) == 1)) ||
+			    (((dir & 2U) != 0U) && (snd_mixer_selem_has_capture_fade(elem) == 1)))
+			{
+				fade = 1U;
+				continue;
+			} else {
+				error("Unknown fade setup '%s'..", ptr);
+				return 0;
+			}
+		}
+
+		if (balance != 0U) {
+			if ((dir & 1U) != 0U) {
+				if (set_balance_simple(elem, &ptr, 0) >= 0) {
+					check_flag = 1;
+				}
+			} else {
+				if ((dir & 2U) != 0U) {
+					if (set_balance_simple(elem, &ptr, 1) >= 0) {
+						check_flag = 1;
+					}
+				}
+			}
+			balance = 0U;
+			continue;
+		}
+
+		if (fade != 0U) {
+			if ((dir & 1U) != 0U) {
+				if (set_fade_simple(elem, &ptr, 0) >= 0) {
+					check_flag = 1;
+				}
+			} else {
+				if ((dir & 2U) != 0U) {
+					if (set_fade_simple(elem, &ptr, 1) >= 0) {
+						check_flag = 1;
+					}
+				}
+			}
+			fade = 0U;
+			continue;
+		}
+		if (*ptr == '\0') {
+			continue;
+		}
+#endif
+
 		multi = (strchr(ptr, ',') != NULL);
 		optr = ptr;
 		for (chn = 0; chn <= SND_MIXER_SCHN_LAST; chn++) {
 			char *sptr = NULL;
 			int ival;
+			okflag = dir;
+
+			if (*ptr == '\0') {
+				break;
+			}
 
 			if (!(channels & (1 << chn)))
 				continue;
@@ -1382,6 +1978,7 @@ static int sset_channels(snd_mixer_elem_t *elem, unsigned int argc, char **argv)
 					   simple_skip_word(&ptr, "nocap") || simple_skip_word(&ptr, "norec")) {
 					/* nothing */
 				} else {
+					simple_skip_word(&ptr, NULL);
 					okflag &= ~1;
 				}
 			}
@@ -1419,20 +2016,38 @@ static int sset_channels(snd_mixer_elem_t *elem, unsigned int argc, char **argv)
 					   simple_skip_word(&ptr, "unmute") || simple_skip_word(&ptr, "on")) {
 					/* nothing */
 				} else {
+					simple_skip_word(&ptr, NULL);
 					okflag &= ~2;
 				}
 			}
-			if (okflag == 0) {
-				if (debugflag) {
-					if (dir & 1)
-						error("Unknown playback setup '%s'..", ptr);
-					if (dir & 2)
-						error("Unknown capture setup '%s'..", ptr);
+
+			if (okflag != dir) {
+				if (debugflag != 0) {
+					if (((dir & 1U) != 0U) && ((okflag & 1U) == 0U)) {
+						fprintf(stderr, "Unknown playback setup ");
+						simple_print_word(optr, chn);
+						fprintf(stderr, "\n");
+					}
+					if (((dir & 2U) != 0U) && ((okflag & 2U) == 0U)) {
+						fprintf(stderr, "Unknown capture setup ");
+						simple_print_word(optr, chn);
+						fprintf(stderr, "\n");
+					}
 				}
-				return 0; /* just skip it */
+				if (multi == 1) {
+					/* Only return a failure if there are no valid values */
+					if ((check_flag != 1) && (ignore_error != 1)) {
+						check_flag = -1;
+					}
+					continue;   /* skip unknown option */
+				} else {
+					return check_flag;   /* If only one option provide the fail on an unknown value */
+				}
 			}
-			if (!multi)
+			/* If the option string does not contain multiple words, then reset to the being for the next pass */
+			if (multi == 0) {
 				ptr = optr;
+			}
 			firstchn = 0;
 		}
 	}
@@ -1448,11 +2063,19 @@ static int sset(unsigned int argc, char *argv[], int roflag, int keep_handle)
 	snd_mixer_selem_id_alloca(&sid);
 
 	if (argc < 1) {
+#if defined (__QNX__)
+		fprintf(stderr, "Specify a scontrol identifier: name='str'[,index=<val>,device=<val>,subdevice=<val>]\n");
+#else
 		fprintf(stderr, "Specify a scontrol identifier: 'name',index\n");
+#endif
 		return 1;
 	}
 	if (parse_simple_id(argv[0], sid)) {
+#if defined (__QNX__)
+		fprintf(stderr, "Wrong scontrol identifier: %s, should be name='str'[,index=<val>,device=<val>,subdevice=<val>]\n", argv[0]);
+#else
 		fprintf(stderr, "Wrong scontrol identifier: %s\n", argv[0]);
+#endif
 		return 1;
 	}
 	if (!roflag && argc < 2) {
@@ -1488,7 +2111,15 @@ static int sset(unsigned int argc, char *argv[], int roflag, int keep_handle)
 	if (!elem) {
 		if (ignore_error)
 			return 0;
+#if defined (__QNX__)
+		error("Unable to find simple control '%s',index=%i,device=%i,subdevice=%i\n",
+				snd_mixer_selem_id_get_name(sid),
+				snd_mixer_selem_id_get_index(sid),
+				snd_mixer_selem_id_get_device(sid),
+				snd_mixer_selem_id_get_subdevice(sid));
+#else
 		error("Unable to find simple control '%s',%i\n", snd_mixer_selem_id_get_name(sid), snd_mixer_selem_id_get_index(sid));
+#endif
 		snd_mixer_close(handle);
 		handle = NULL;
 		return -ENOENT;
@@ -1508,7 +2139,15 @@ static int sset(unsigned int argc, char *argv[], int roflag, int keep_handle)
 		}
 	}
 	if (!quiet) {
+#if defined (__QNX__)
+		printf("Simple mixer control '%s',index=%i,device=%i,subdevice=%i\n",
+				snd_mixer_selem_id_get_name(sid),
+				snd_mixer_selem_id_get_index(sid),
+				snd_mixer_selem_id_get_device(sid),
+				snd_mixer_selem_id_get_subdevice(sid));
+#else
 		printf("Simple mixer control '%s',%i\n", snd_mixer_selem_id_get_name(sid), snd_mixer_selem_id_get_index(sid));
+#endif
 		show_selem(handle, sid, "  ", 1);
 	}
  done:
@@ -1615,17 +2254,41 @@ static int events(int argc ATTRIBUTE_UNUSED, char *argv[] ATTRIBUTE_UNUSED)
 
 static void sevents_value(snd_mixer_selem_id_t *sid)
 {
+#if defined (__QNX__)
+	printf("sevent value: '%s',index=%i,device=%i,subdevice=%i\n",
+			snd_mixer_selem_id_get_name(sid),
+			snd_mixer_selem_id_get_index(sid),
+			snd_mixer_selem_id_get_device(sid),
+			snd_mixer_selem_id_get_subdevice(sid));
+#else
 	printf("event value: '%s',%i\n", snd_mixer_selem_id_get_name(sid), snd_mixer_selem_id_get_index(sid));
+#endif
 }
 
 static void sevents_info(snd_mixer_selem_id_t *sid)
 {
+#if defined (__QNX__)
+	printf("sevent info: '%s',index=%i,device=%i,subdevice=%i\n",
+			snd_mixer_selem_id_get_name(sid),
+			snd_mixer_selem_id_get_index(sid),
+			snd_mixer_selem_id_get_device(sid),
+			snd_mixer_selem_id_get_subdevice(sid));
+#else
 	printf("event info: '%s',%i\n", snd_mixer_selem_id_get_name(sid), snd_mixer_selem_id_get_index(sid));
+#endif
 }
 
 static void sevents_remove(snd_mixer_selem_id_t *sid)
 {
+#if defined (__QNX__)
+	printf("sevent remove: '%s',index=%i,device=%i,subdevice=%i\n",
+			snd_mixer_selem_id_get_name(sid),
+			snd_mixer_selem_id_get_index(sid),
+			snd_mixer_selem_id_get_device(sid),
+			snd_mixer_selem_id_get_subdevice(sid));
+#else
 	printf("event remove: '%s',%i\n", snd_mixer_selem_id_get_name(sid), snd_mixer_selem_id_get_index(sid));
+#endif
 }
 
 static int melem_event(snd_mixer_elem_t *elem, unsigned int mask)
@@ -1649,7 +2312,15 @@ static void sevents_add(snd_mixer_elem_t *elem)
 	snd_mixer_selem_id_t *sid;
 	snd_mixer_selem_id_alloca(&sid);
 	snd_mixer_selem_get_id(elem, sid);
+#if defined (__QNX__)
+	printf("sevent add: '%s',index=%i,device=%i,subdevice=%i\n",
+			snd_mixer_selem_id_get_name(sid),
+			snd_mixer_selem_id_get_index(sid),
+			snd_mixer_selem_id_get_device(sid),
+			snd_mixer_selem_id_get_subdevice(sid));
+#else
 	printf("event add: '%s',%i\n", snd_mixer_selem_id_get_name(sid), snd_mixer_selem_id_get_index(sid));
+#endif
 	snd_mixer_elem_set_callback(elem, melem_event);
 }
 
@@ -1695,7 +2366,14 @@ static int sevents(int argc ATTRIBUTE_UNUSED, char *argv[] ATTRIBUTE_UNUSED)
 		if (res >= 0) {
 			printf("Poll ok: %i\n", res);
 			res = snd_mixer_handle_events(handle);
+#if defined (__QNX__)
+			if (res < 0) {
+				printf("ERR: %s (%d)\n", snd_strerror(res), res);
+				break;
+			}
+#else
 			assert(res >= 0);
+#endif
 		}
 	}
 	snd_mixer_close(handle);
